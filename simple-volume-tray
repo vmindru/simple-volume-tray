@@ -1,0 +1,158 @@
+#!/usr/bin/python3
+"""One slider and one mute button for the current PipeWire output."""
+import re
+import subprocess
+import argparse
+import fcntl
+import os
+from pathlib import Path
+
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+
+def icon_pixbuf(color, muted):
+    speaker = '<path d="M3 9h4l5-4v14l-5-4H3z" fill="%s"/>' % color
+    waves = ('<path d="m16 9 6 6m0-6-6 6"/>' if muted else
+             '<path d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>')
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+           + speaker + '<g fill="none" stroke="' + color
+           + '" stroke-width="2" stroke-linecap="round">' + waves + '</g></svg>')
+    loader = GdkPixbuf.PixbufLoader.new_with_type('svg')
+    loader.write(svg.encode())
+    loader.close()
+    return loader.get_pixbuf()
+
+
+class VolumeTray:
+    def __init__(self, color='#f5f5f5', muted_color='#ff8a80'):
+        self.updating = False
+        self.pending = 0
+        self.icons = {False: icon_pixbuf(color, False), True: icon_pixbuf(muted_color, True)}
+        self.icon = Gtk.StatusIcon.new_from_pixbuf(self.icons[False])
+        self.last_muted = None
+        self.icon.set_title('Volume')
+        self.icon.connect('activate', self.toggle_popup)
+        self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        self.window.set_title('Volume')
+        self.window.set_decorated(False)
+        self.window.set_resizable(False)
+        self.window.set_skip_taskbar_hint(True)
+        self.window.set_skip_pager_hint(True)
+        self.window.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU)
+        self.window.set_keep_above(True)
+        self.window.connect('focus-out-event', lambda *args: self.window.hide())
+        self.window.connect('key-press-event', self.key_press)
+        self.window.connect('delete-event', lambda *args: self.window.hide() or True)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        box.set_border_width(12)
+        self.window.add(box)
+        self.slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.slider.set_size_request(220, -1)
+        self.slider.set_digits(0)
+        self.slider.set_value_pos(Gtk.PositionType.TOP)
+        self.slider.connect('format-value', lambda scale, value: f'{value:.0f}%')
+        self.slider.connect('value-changed', self.volume_changed)
+        box.pack_start(self.slider, True, True, 0)
+        self.mute = Gtk.Button(label='Mute')
+        self.mute.set_size_request(88, -1)
+        self.mute.connect('clicked', self.toggle_mute)
+        box.pack_start(self.mute, False, False, 0)
+        self.refresh()
+        GLib.timeout_add_seconds(1, self.refresh)
+
+    def wpctl(self, *args):
+        return subprocess.check_output(
+            ['wpctl', *args], text=True, stderr=subprocess.PIPE, timeout=1)
+
+    def refresh(self):
+        try:
+            result = self.wpctl('get-volume', '@DEFAULT_AUDIO_SINK@')
+            volume = float(re.search(r'Volume:\s*([0-9.]+)', result).group(1))
+            muted = '[MUTED]' in result
+        except (subprocess.SubprocessError, OSError, AttributeError, ValueError):
+            self.icon.set_tooltip_text('Audio output unavailable')
+            self.slider.set_sensitive(False)
+            self.mute.set_sensitive(False)
+            return True
+        self.slider.set_sensitive(True)
+        self.mute.set_sensitive(True)
+        if not self.pending:
+            self.updating = True
+            self.slider.set_value(min(volume * 100, 100))
+            self.updating = False
+        self.mute.set_label('Unmute' if muted else 'Mute')
+        if self.last_muted != muted:
+            self.icon.set_from_pixbuf(self.icons[muted])
+            self.last_muted = muted
+        self.icon.set_tooltip_text(f'Volume: {volume:.0%}' + (' (muted)' if muted else ''))
+        return True
+
+    def volume_changed(self, slider):
+        if self.updating:
+            return
+        if self.pending:
+            GLib.source_remove(self.pending)
+        self.pending = GLib.timeout_add(60, self.apply_volume)
+
+    def apply_volume(self):
+        self.pending = 0
+        try:
+            self.wpctl('set-volume', '@DEFAULT_AUDIO_SINK@', f'{self.slider.get_value() / 100:.3f}')
+        except (subprocess.SubprocessError, OSError):
+            pass
+        self.refresh()
+        return False
+
+    def toggle_mute(self, *args):
+        try:
+            self.wpctl('set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle')
+        except (subprocess.SubprocessError, OSError):
+            pass
+        self.refresh()
+
+    def key_press(self, window, event):
+        if event.keyval == Gdk.KEY_Escape:
+            self.window.hide()
+            return True
+        return False
+
+    def toggle_popup(self, *args):
+        if self.window.get_visible():
+            self.window.hide()
+            return
+        self.refresh()
+        self.window.show_all()
+        found, screen, rect, orientation = self.icon.get_geometry()
+        if found:
+            display = screen.get_display()
+            monitor = display.get_monitor_at_point(rect.x, rect.y)
+            area = monitor.get_workarea()
+            width, height = self.window.get_size()
+            x = max(area.x, min(rect.x + rect.width - width, area.x + area.width - width))
+            y = rect.y + rect.height
+            if y + height > area.y + area.height:
+                y = rect.y - height
+            self.window.move(x, max(area.y, y))
+        self.window.present()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--icon-color', default='#f5f5f5', help='speaker color, #RRGGBB')
+    parser.add_argument('--muted-color', default='#ff8a80', help='muted speaker color, #RRGGBB')
+    args = parser.parse_args()
+    for color in (args.icon_color, args.muted_color):
+        if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
+            parser.error('colors must use #RRGGBB format')
+    lockdir = Path(os.environ.get('XDG_RUNTIME_DIR', str(Path.home() / '.cache')))
+    lockdir.mkdir(parents=True, exist_ok=True)
+    lock = (lockdir / 'simple-volume-tray.lock').open('w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit(0)
+    app = VolumeTray(args.icon_color, args.muted_color)
+    Gtk.main()
