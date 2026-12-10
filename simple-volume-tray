@@ -5,6 +5,7 @@ import subprocess
 import argparse
 import fcntl
 import os
+import signal
 from pathlib import Path
 
 import gi
@@ -30,6 +31,10 @@ class VolumeTray:
     def __init__(self, color='#f5f5f5', muted_color='#ff8a80'):
         self.updating = False
         self.pending = 0
+        self.event_pending = 0
+        self.event_buffer = b''
+        self.subscription = None
+        self.stopping = False
         self.icons = {False: icon_pixbuf(color, False), True: icon_pixbuf(muted_color, True)}
         self.icon = Gtk.StatusIcon.new_from_pixbuf(self.icons[False])
         self.last_muted = None
@@ -61,7 +66,69 @@ class VolumeTray:
         self.mute.connect('clicked', self.toggle_mute)
         box.pack_start(self.mute, False, False, 0)
         self.refresh()
-        GLib.timeout_add_seconds(1, self.refresh)
+        self.subscribe()
+
+    def subscribe(self):
+        if self.stopping:
+            return False
+        try:
+            self.subscription = subprocess.Popen(
+                ['pactl', 'subscribe'], stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL='C'))
+        except OSError:
+            self.icon.set_tooltip_text('Install pulseaudio-utils for audio updates')
+            if not self.stopping:
+                GLib.timeout_add_seconds(5, self.subscribe)
+            return False
+        self.event_buffer = b''
+        os.set_blocking(self.subscription.stdout.fileno(), False)
+        GLib.io_add_watch(self.subscription.stdout, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.audio_event)
+        GLib.child_watch_add(self.subscription.pid, self.subscription_exited)
+        self.refresh()
+        return False
+
+    def subscription_exited(self, pid, status):
+        if self.subscription is not None and self.subscription.pid == pid:
+            self.subscription.returncode = os.waitstatus_to_exitcode(status)
+            self.subscription.stdout.close()
+            self.subscription = None
+            if not self.stopping:
+                GLib.timeout_add_seconds(5, self.subscribe)
+
+    def audio_event(self, stream, condition):
+        if condition & GLib.IO_IN:
+            try:
+                data = os.read(stream.fileno(), 65536)
+            except BlockingIOError:
+                return True
+            except (OSError, ValueError):
+                return False
+            if not data:
+                return False
+            self.event_buffer += data
+            lines = self.event_buffer.split(b'\n')
+            self.event_buffer = lines.pop()
+            if any(re.search(rb'on (sink|server)(?:\s|$)', line) for line in lines):
+                if self.event_pending:
+                    GLib.source_remove(self.event_pending)
+                self.event_pending = GLib.timeout_add(100, self.refresh_from_event)
+        return not (condition & (GLib.IO_HUP | GLib.IO_ERR))
+
+    def refresh_from_event(self):
+        self.event_pending = 0
+        self.refresh()
+        return False
+
+    def shutdown(self):
+        self.stopping = True
+        if self.subscription is not None and self.subscription.returncode is None:
+            self.subscription.terminate()
+            try:
+                self.subscription.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.subscription.kill()
+                self.subscription.wait()
+        return False
 
     def wpctl(self, *args):
         return subprocess.check_output(
@@ -155,4 +222,12 @@ if __name__ == '__main__':
     except BlockingIOError:
         raise SystemExit(0)
     app = VolumeTray(args.icon_color, args.muted_color)
-    Gtk.main()
+    def quit_app():
+        Gtk.main_quit()
+        return False
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, quit_app)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, quit_app)
+    try:
+        Gtk.main()
+    finally:
+        app.shutdown()

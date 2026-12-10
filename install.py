@@ -38,8 +38,8 @@ def main():
         if appdir.exists():
             shutil.rmtree(appdir)
     else:
-        if shutil.which('wpctl') is None:
-            raise SystemExit('Missing wpctl. Install wireplumber first (see README).')
+        if shutil.which('wpctl') is None or shutil.which('pactl') is None:
+            raise SystemExit('Install wireplumber and pulseaudio-utils first (see README).')
         appdir.mkdir(parents=True, exist_ok=True)
         launcher.parent.mkdir(parents=True, exist_ok=True)
         desktop.parent.mkdir(parents=True, exist_ok=True)

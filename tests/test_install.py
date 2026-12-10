@@ -18,6 +18,9 @@ class InstallerTest(unittest.TestCase):
             wpctl = bindir / 'wpctl'
             wpctl.write_text('#!/bin/sh\nexit 0\n')
             wpctl.chmod(0o755)
+            pactl = bindir / 'pactl'
+            pactl.write_text('#!/bin/sh\nexit 0\n')
+            pactl.chmod(0o755)
             env = dict(os.environ, HOME=tmp, PATH=str(bindir) + os.pathsep + os.environ['PATH'])
             xinitrc = home / '.xinitrc'
             original = '#!/bin/sh\necho existing-session\n'

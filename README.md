@@ -10,13 +10,14 @@ Moving the slider preserves the mute state. Volume is limited to 0–100%.
 
 The icon is explicitly off-white for dark trays and coral when muted,
 independent of your icon theme. There are no animations. Two icon images are
-rendered once at startup; audio state is read once per second. Slider updates
-are debounced. A lock prevents duplicate instances.
+rendered once at startup. A persistent `pactl subscribe` connection watches
+audio changes; there is no periodic audio polling while connected. Slider
+updates and audio events are debounced. A lock prevents duplicate instances.
 
 ## Requirements
 
 - Linux, X11, Python 3, GTK 3/PyGObject, and SVG support in GdkPixbuf.
-- PipeWire with WirePlumber (`wpctl`).
+- PipeWire with WirePlumber (`wpctl`) and PulseAudio compatibility (`pactl`).
 - A system tray host such as `trayer` or `stalonetray`.
 
 This uses GTK 3's deprecated X11 StatusIcon API deliberately to support
@@ -25,7 +26,7 @@ lightweight X11 trays. It does not support a native Wayland tray.
 ## Install on Ubuntu/Debian
 
 ```sh
-sudo apt install python3 python3-gi gir1.2-gtk-3.0 librsvg2-common wireplumber
+sudo apt install python3 python3-gi gir1.2-gtk-3.0 librsvg2-common wireplumber pulseaudio-utils
 git clone https://github.com/vmindru/simple-volume-tray.git
 cd simple-volume-tray
 python3 install.py

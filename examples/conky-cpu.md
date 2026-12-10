@@ -7,7 +7,7 @@ separate statistics process, shell command, or animated graph.
 For a dzen bar using a dark background, prepend this before the battery item:
 
 ```text
-^fg(green)CPU: ^fg(\#32c0cc)${cpu}%  
+^fg(green)CPU: ^fg(\#32c0cc)${cpu}%
 ```
 
 Keep the existing refresh interval. A one-second interval is adequate for a
