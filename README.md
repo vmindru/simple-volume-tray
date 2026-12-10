@@ -81,10 +81,6 @@ audio state. Automatic startup is configured; a future login is needed to
 verify the full login path. Bluetooth/default-output transitions have not
 been exercised.
 
-CPU percentage in the author's top bar is provided separately by Conky's
-`${cpu}%` variable. It is not part of this volume app. See
-[the Conky example](examples/conky-cpu.md) to reproduce that indicator.
-
 ## License
 
 MIT. See [LICENSE](LICENSE).
